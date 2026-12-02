@@ -1,151 +1,113 @@
-import streamlit as st
-import pandas as pd
-import math
-from pathlib import Path
 
-# Set the title and favicon that appear in the Browser's tab bar.
+import streamlit as st
+import yfinance as yf
+import pandas as pd
+from datetime import datetime, timezone
+
 st.set_page_config(
-    page_title='GDP dashboard',
-    page_icon=':earth_americas:', # This is an emoji shortcode. Could be a URL too.
+    page_title="BBTC AI Analyzer",
+    page_icon="₿",
+    layout="centered"
 )
 
-# -----------------------------------------------------------------------------
-# Declare some useful functions.
+st.title("₿ BBTC AI Analyzer")
+st.subheader("Quotex 1-Minute Market Observer")
 
-@st.cache_data
-def get_gdp_data():
-    """Grab GDP data from a CSV file.
+st.caption("BTC/USD • Experimental AI-style market analysis")
 
-    This uses caching to avoid having to read the file every time. If we were
-    reading from an HTTP endpoint instead of a file, it's a good idea to set
-    a maximum age to the cache with the TTL argument: @st.cache_data(ttl='1d')
-    """
-
-    # Instead of a CSV on disk, you could read from an HTTP endpoint here too.
-    DATA_FILENAME = Path(__file__).parent/'data/gdp_data.csv'
-    raw_gdp_df = pd.read_csv(DATA_FILENAME)
-
-    MIN_YEAR = 1960
-    MAX_YEAR = 2022
-
-    # The data above has columns like:
-    # - Country Name
-    # - Country Code
-    # - [Stuff I don't care about]
-    # - GDP for 1960
-    # - GDP for 1961
-    # - GDP for 1962
-    # - ...
-    # - GDP for 2022
-    #
-    # ...but I want this instead:
-    # - Country Name
-    # - Country Code
-    # - Year
-    # - GDP
-    #
-    # So let's pivot all those year-columns into two: Year and GDP
-    gdp_df = raw_gdp_df.melt(
-        ['Country Code'],
-        [str(x) for x in range(MIN_YEAR, MAX_YEAR + 1)],
-        'Year',
-        'GDP',
+@st.cache_data(ttl=30)
+def get_btc_data():
+    df = yf.download(
+        "BTC-USD",
+        period="1d",
+        interval="1m",
+        progress=False
     )
 
-    # Convert years from string to integers
-    gdp_df['Year'] = pd.to_numeric(gdp_df['Year'])
+    if df.empty:
+        return pd.DataFrame()
 
-    return gdp_df
+    if isinstance(df.columns, pd.MultiIndex):
+        df.columns = df.columns.get_level_values(0)
 
-gdp_df = get_gdp_data()
+    df = df.dropna(subset=["Close"]).copy()
+    df["EMA 9"] = df["Close"].ewm(span=9, adjust=False).mean()
+    df["EMA 21"] = df["Close"].ewm(span=21, adjust=False).mean()
 
-# -----------------------------------------------------------------------------
-# Draw the actual page
+    return df
 
-# Set the title that appears at the top of the page.
-'''
-# :earth_americas: GDP dashboard
+if st.button("🔄 REFRESH BTC", use_container_width=True):
+    st.cache_data.clear()
 
-Browse GDP data from the [World Bank Open Data](https://data.worldbank.org/) website. As you'll
-notice, the data only goes to 2022 right now, and datapoints for certain years are often missing.
-But it's otherwise a great (and did I mention _free_?) source of data.
-'''
+try:
+    df = get_btc_data()
 
-# Add some spacing
-''
-''
+    if df.empty or len(df) < 22:
+        st.warning("BTC data is not available. Please refresh.")
+    else:
+        latest = df.iloc[-1]
+        previous = df.iloc[-2]
 
-min_value = gdp_df['Year'].min()
-max_value = gdp_df['Year'].max()
+        price = float(latest["Close"])
+        ema9 = float(latest["EMA 9"])
+        ema21 = float(latest["EMA 21"])
 
-from_year, to_year = st.slider(
-    'Which years are you interested in?',
-    min_value=min_value,
-    max_value=max_value,
-    value=[min_value, max_value])
-
-countries = gdp_df['Country Code'].unique()
-
-if not len(countries):
-    st.warning("Select at least one country")
-
-selected_countries = st.multiselect(
-    'Which countries would you like to view?',
-    countries,
-    ['DEU', 'FRA', 'GBR', 'BRA', 'MEX', 'JPN'])
-
-''
-''
-''
-
-# Filter the data
-filtered_gdp_df = gdp_df[
-    (gdp_df['Country Code'].isin(selected_countries))
-    & (gdp_df['Year'] <= to_year)
-    & (from_year <= gdp_df['Year'])
-]
-
-st.header('GDP over time', divider='gray')
-
-''
-
-st.line_chart(
-    filtered_gdp_df,
-    x='Year',
-    y='GDP',
-    color='Country Code',
-)
-
-''
-''
-
-
-first_year = gdp_df[gdp_df['Year'] == from_year]
-last_year = gdp_df[gdp_df['Year'] == to_year]
-
-st.header(f'GDP in {to_year}', divider='gray')
-
-''
-
-cols = st.columns(4)
-
-for i, country in enumerate(selected_countries):
-    col = cols[i % len(cols)]
-
-    with col:
-        first_gdp = first_year[first_year['Country Code'] == country]['GDP'].iat[0] / 1000000000
-        last_gdp = last_year[last_year['Country Code'] == country]['GDP'].iat[0] / 1000000000
-
-        if math.isnan(first_gdp):
-            growth = 'n/a'
-            delta_color = 'off'
+        if ema9 > ema21 and price > ema9 and ema9 > float(previous["EMA 9"]):
+            signal = "CALL"
+            color = "green"
+            trend = "UP TREND"
+        elif ema9 < ema21 and price < ema9 and ema9 < float(previous["EMA 9"]):
+            signal = "PUT"
+            color = "red"
+            trend = "DOWN TREND"
         else:
-            growth = f'{last_gdp / first_gdp:,.2f}x'
-            delta_color = 'normal'
+            signal = "WAIT"
+            color = "orange"
+            trend = "SIDEWAYS / UNCLEAR"
 
-        st.metric(
-            label=f'{country} GDP',
-            value=f'{last_gdp:,.0f}B',
-            delta=growth,
-            delta_color=delta_color
+        st.divider()
+        st.subheader("BTC Market Data")
+
+        c1, c2 = st.columns(2)
+        c1.metric("BTC Price", f"${price:,.2f}")
+        c2.metric("EMA 9", f"${ema9:,.2f}")
+
+        st.metric("EMA 21", f"${ema21:,.2f}")
+
+        st.divider()
+        st.subheader("Market Trend")
+        st.markdown(f"### :{color}[{trend}]")
+
+        st.subheader("1-Minute Analysis Signal")
+
+        if signal == "CALL":
+            st.success("🟢 CALL")
+        elif signal == "PUT":
+            st.error("🔴 PUT")
+        else:
+            st.warning("🟠 WAIT")
+
+        st.caption(
+            "Last BTC candle: "
+            + str(df.index[-1])
         )
+
+        st.subheader("BTC Price Chart")
+        st.line_chart(df[["Close", "EMA 9", "EMA 21"]])
+
+        st.caption(
+            "Data source: Yahoo Finance | "
+            "Last checked: "
+            + datetime.now().strftime("%H:%M:%S")
+        )
+
+except Exception as e:
+    st.error("Could not load BTC data.")
+    st.caption(str(e))
+
+st.divider()
+st.warning(
+    "Experimental analysis only. "
+    "Signals are not guaranteed and are not financial advice. "
+    "This app does not connect to Quotex or execute trades."
+)
